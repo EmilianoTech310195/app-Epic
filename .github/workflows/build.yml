@@ -1,0 +1,53 @@
+name: Compilar EpicClaimer.exe
+
+on:
+  push:
+    branches: ["claude/cool-euler-mvm0u8", "main"]
+    paths: ["epic_claimer.py", "requirements.txt", ".github/workflows/build.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Compilar
+        run: pyinstaller --noconfirm --clean --onefile --noconsole --name EpicClaimer --collect-all playwright epic_claimer.py
+
+      - name: Probar que arranca
+        shell: pwsh
+        run: |
+          $p = Start-Process dist\EpicClaimer.exe -ArgumentList "--desinstalar" -PassThru
+          Start-Sleep 20
+          if (-not $p.HasExited) { Stop-Process $p -Force }
+          Get-Item dist\EpicClaimer.exe | Format-List Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EpicClaimer
+          path: dist/EpicClaimer.exe
+
+      - name: Publicar descarga
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: EpicClaimer (build ${{ github.run_number }})
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          files: dist/EpicClaimer.exe
+          body: |
+            Descarga **EpicClaimer.exe** abajo, en *Assets*.
+            Windows puede mostrar "Windows protegió tu PC" porque el .exe no está firmado: *Más información → Ejecutar de todas formas*.
