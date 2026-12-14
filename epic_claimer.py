@@ -347,53 +347,111 @@ def cuenta_actual(page):
         return "?"
 
 
-def esperar_login(page, minutos=10):
-    """Abre la página oficial de login de Epic y espera a que entres tú."""
-    page.goto(URL_LOGIN, wait_until="domcontentloaded")
-    cerrar_cookies(page)
-    aviso_async("Inicia sesión en Epic Games en la ventana del navegador.\n"
-                "Marca 'Recordarme' para que no te lo vuelva a pedir.\n\n"
-                f"Tienes {minutos} minutos.")
-    limite = time.time() + minutos * 60
-    while time.time() < limite:
-        try:
-            page.wait_for_timeout(3000)
-            if "store.epicgames.com" in page.url and sesion_activa(page, 5):
-                cuenta = cuenta_actual(page)
-                log(f"Sesión iniciada: {cuenta}")
-                guardar_estado(cuenta=cuenta, sesion_ok=True, sesion_desde=ahora())
-                return True
-        except PWError:
-            log("Se cerró la ventana del navegador antes de iniciar sesión.")
-            return False
-    log("Se acabó el tiempo para iniciar sesión.")
-    return False
-
-
-def asegurar_sesion(page):
-    """True si hay sesión. Si caducó, avisa claramente y ofrece entrar ya."""
+def hay_sesion(page):
+    """True si Epic dice que hay sesión. Si no, lo anota en estado.json."""
     page.goto(URL_FREE, wait_until="domcontentloaded")
     cerrar_cookies(page)
     if sesion_activa(page):
         guardar_estado(cuenta=cuenta_actual(page), sesion_ok=True)
         return True
-
-    antes = cargar_estado()
-    caduco = bool(antes.get("cuenta"))
+    caduco = bool(cargar_estado().get("cuenta"))
     log("La sesión de Epic caducó." if caduco else "No hay sesión iniciada.")
     guardar_estado(sesion_ok=False, sesion_caduco=ahora() if caduco else None)
-    if AUTO:
-        cuenta = f" ({antes['cuenta']})" if caduco else ""
-        r = aviso(f"Tu sesión de Epic Games{cuenta} "
-                  f"{'caducó' if caduco else 'no está iniciada'}, así que no puedo "
-                  "reclamar los juegos gratis.\n\n"
-                  "¿Quieres iniciar sesión ahora?\n"
-                  "(Si dices que no, abre EpicClaimer y usa 'Iniciar sesión' cuando puedas.)",
-                  MB_YESNO | MB_WARN, 15 * 60)
-        if r != IDYES:
-            log("Login pospuesto" + (" (sin respuesta)." if r == IDTIMEOUT else "."))
+    return False
+
+
+def preguntar_login_auto():
+    """En la tarea diaria: avisa que la sesión caducó y pregunta si entrar ya."""
+    cuenta = cargar_estado().get("cuenta")
+    extra = f" ({cuenta})" if cuenta else ""
+    r = aviso(f"Tu sesión de Epic Games{extra} "
+              f"{'caducó' if cuenta else 'no está iniciada'}, así que no puedo "
+              "reclamar los juegos gratis.\n\n"
+              "¿Quieres iniciar sesión ahora?\n"
+              "(Si dices que no, abre EpicClaimer y usa 'Iniciar sesión' cuando puedas.)",
+              MB_YESNO | MB_WARN, 15 * 60)
+    if r != IDYES:
+        log("Login pospuesto" + (" (sin respuesta)." if r == IDTIMEOUT else "."))
+        return False
+    return True
+
+
+def _perfil_en_uso(carpeta):
+    """Chrome/Edge dejan 'lockfile' abierto mientras usan el perfil."""
+    lock = carpeta / "lockfile"
+    if not lock.exists():
+        return False
+    try:
+        lock.unlink()  # si se puede borrar, era uno viejo
+        return False
+    except OSError:
+        return True
+
+
+def login_manual(minutos=15):
+    """Abre el navegador NORMAL (sin que la app lo controle) en el login de Epic.
+
+    Epic bloquea el login en navegadores controlados por programas
+    ("Incorrect response. Please refresh the page"), así que aquí la app no
+    toca la página: tú inicias sesión, cierras la ventana, y después la app
+    revisa que la sesión haya quedado guardada en el perfil.
+    """
+    clave = navegador_elegido()
+    nombre = NAVEGADORES[clave][0]
+    exe = ruta_navegador(clave)
+    if not exe:
+        aviso(f"No encontré {nombre} instalado. Elige otro navegador en el menú.", MB_ERR)
+        return False
+    carpeta = PERFIL / clave
+    carpeta.mkdir(parents=True, exist_ok=True)
+    if _perfil_en_uso(carpeta):
+        aviso(f"Ya hay una ventana de {nombre} de EpicClaimer abierta.\n"
+              "Ciérrala e inténtalo otra vez.", MB_WARN)
+        return False
+
+    log(f"Abriendo {nombre} normal para iniciar sesión.")
+    proc = subprocess.Popen([str(exe), f"--user-data-dir={carpeta}", "--no-first-run",
+                             "--no-default-browser-check", "--new-window", URL_LOGIN])
+    aviso_async(f"Se abrió una ventana de {nombre}.\n\n"
+                "1. Inicia sesión en Epic Games.\n"
+                "2. Marca 'Remember me' / 'Recordarme' (¡importante!).\n"
+                f"3. Cuando ya veas la tienda, CIERRA esa ventana de {nombre}.\n\n"
+                f"Tienes {minutos} minutos.", MB_INFO)
+    limite = time.time() + minutos * 60
+    time.sleep(5)
+    while proc.poll() is None or _perfil_en_uso(carpeta):
+        if time.time() > limite:
+            log("Se acabó el tiempo para iniciar sesión.")
+            try:
+                proc.terminate()
+            except OSError:
+                pass
             return False
-    return esperar_login(page)
+        time.sleep(2)
+    time.sleep(2)
+    return verificar_sesion()
+
+
+def verificar_sesion():
+    with sync_playwright() as p:
+        ctx = abrir_navegador(p)
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        try:
+            page.goto(URL_FREE, wait_until="domcontentloaded")
+            cerrar_cookies(page)
+            if sesion_activa(page, 20):
+                cuenta = cuenta_actual(page)
+                log(f"Sesión iniciada: {cuenta}")
+                guardar_estado(cuenta=cuenta, sesion_ok=True, sesion_desde=ahora(),
+                               sesion_caduco=None)
+                return True
+        finally:
+            try:
+                ctx.close()
+            except Exception:
+                pass
+    log("Cerraste el navegador pero no vi la sesión iniciada.")
+    return False
 
 # --------------------------------------------------------------- juegos gratis
 
@@ -563,48 +621,28 @@ def borrar_perfil():
 
 def comando_login():
     """Iniciar sesión, o cambiar de cuenta si ya hay una."""
-    cambiar = False
     with sync_playwright() as p:
         ctx = abrir_navegador(p)
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         try:
-            page.goto(URL_FREE, wait_until="domcontentloaded")
-            cerrar_cookies(page)
-            if sesion_activa(page):
-                cuenta = cuenta_actual(page)
-                guardar_estado(cuenta=cuenta, sesion_ok=True)
-                r = aviso(f"Ya tienes sesión iniciada como:\n\n    {cuenta}\n\n"
-                          "¿Quieres cambiar de cuenta?", MB_YESNO | MB_INFO)
-                if r != IDYES:
-                    return
-                cambiar = True
-            else:
-                ok = esperar_login(page)
+            logueado = hay_sesion(page)
+            cuenta = cuenta_actual(page) if logueado else None
         finally:
             try:
                 ctx.close()
             except Exception:
                 pass
-        if not cambiar:
-            _resultado_login(ok)
+    if logueado:
+        r = aviso(f"Ya tienes sesión iniciada como:\n\n    {cuenta}\n\n"
+                  "¿Quieres cambiar de cuenta?", MB_YESNO | MB_INFO)
+        if r != IDYES:
             return
-
-    log("Cambiando de cuenta: borrando la sesión anterior.")
-    if not borrar_perfil():
-        aviso("No pude borrar la sesión anterior (¿el navegador sigue abierto?).", MB_ERR)
-        return
-    guardar_estado(cuenta=None, sesion_ok=False)
-    with sync_playwright() as p:
-        ctx = abrir_navegador(p)
-        page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        try:
-            ok = esperar_login(page)
-        finally:
-            try:
-                ctx.close()
-            except Exception:
-                pass
-    _resultado_login(ok)
+        log("Cambiando de cuenta: borrando la sesión anterior.")
+        if not borrar_perfil():
+            aviso("No pude borrar la sesión anterior (¿el navegador sigue abierto?).", MB_ERR)
+            return
+        guardar_estado(cuenta=None, sesion_ok=False)
+    _resultado_login(login_manual())
 
 
 def _resultado_login(ok):
@@ -612,7 +650,9 @@ def _resultado_login(ok):
         aviso(f"Listo, sesión iniciada como:\n\n    {cargar_estado().get('cuenta', '?')}\n\n"
               "Ya puedo reclamar los juegos gratis por ti.")
     else:
-        aviso("No se inició sesión. Puedes intentarlo otra vez cuando quieras.", MB_WARN)
+        aviso("No quedó la sesión iniciada.\n\n"
+              "Asegúrate de marcar 'Remember me' al iniciar sesión y de cerrar la "
+              "ventana del navegador solo cuando ya veas la tienda.", MB_WARN)
 
 
 def comando_logout():
@@ -635,12 +675,21 @@ def comando_reclamar():
     with sync_playwright() as p:
         ctx = abrir_navegador(p)
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        try:
-            if not asegurar_sesion(page):
-                if not AUTO:  # en --auto ya se avisó en asegurar_sesion
-                    aviso("No se inició sesión en Epic Games, no reclamé nada.\n"
-                          "Vuelve a intentarlo con 'Iniciar sesión'.", MB_WARN)
+        logueado = hay_sesion(page)
+        if not logueado:
+            ctx.close()
+            if AUTO and not preguntar_login_auto():
                 return
+            if not login_manual():
+                _resultado_login(False)
+                return
+            ctx = abrir_navegador(p)
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            if not hay_sesion(page):
+                ctx.close()
+                _resultado_login(False)
+                return
+        try:
             usuario = cuenta_actual(page)
             log(f"Cuenta: {usuario}")
             urls = juegos_gratis(page)

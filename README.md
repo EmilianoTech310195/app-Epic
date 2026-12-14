@@ -36,7 +36,7 @@ Al abrir `EpicClaimer.exe` sin argumentos aparece una ventana con:
 - **Navegador**: Chrome, Edge, Brave o Vivaldi (solo muestra los que tienes instalados). Cada uno guarda su propia sesión.
 - Estado de la cuenta: **✔ Sesión iniciada: TuNombre**, **⚠ La sesión caducó** o **✖ Sin sesión**.
 - **Reclamar juegos gratis ahora**
-- **Iniciar sesión / Cambiar de cuenta**: abre la página oficial de login de Epic; tú escribes tus datos (la app nunca guarda tu contraseña, solo la sesión del navegador).
+- **Iniciar sesión / Cambiar de cuenta**: abre una ventana NORMAL de tu navegador (sin control de la app, porque Epic bloquea el login en navegadores automatizados con "Incorrect response"). Inicias sesión, marcas **Remember me** y cierras la ventana; la app revisa que la sesión quedó guardada. Nunca guarda tu contraseña.
 - **Cerrar sesión**: borra la sesión guardada en esta PC.
 - **Activar / Desactivar tarea diaria**
 - **Ver registro**
