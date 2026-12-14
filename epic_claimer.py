@@ -6,17 +6,21 @@ Usa tu Edge (o Chrome) con un perfil aparte donde inicias sesion una vez.
 Solo hace clic cuando el boton dice "Get" (gratis); nunca compra nada de paga.
 
 Uso:
-  EpicClaimer.exe                 revisa y reclama (la 1a vez te pide iniciar sesion)
+  EpicClaimer.exe                 abre el menu (reclamar, sesion, tarea diaria)
+  EpicClaimer.exe --reclamar      revisa y reclama ahora
+  EpicClaimer.exe --login         iniciar sesion / cambiar de cuenta
+  EpicClaimer.exe --logout        cerrar sesion (borra la sesion guardada en esta PC)
   EpicClaimer.exe --instalar      crea la tarea diaria en Windows
   EpicClaimer.exe --desinstalar   borra la tarea diaria
   EpicClaimer.exe --auto          modo silencioso (lo usa la tarea programada)
 
-Archivos en %LOCALAPPDATA%\\EpicClaimer: perfil\\, registro.txt, historial.json
+Archivos en %LOCALAPPDATA%\\EpicClaimer: perfil\\, registro.txt, historial.json, estado.json
 """
 import ctypes
 import datetime as dt
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -37,6 +41,7 @@ BASE = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / APP
 PERFIL = BASE / "perfil"
 LOG = BASE / "registro.txt"
 HIST = BASE / "historial.json"
+ESTADO = BASE / "estado.json"  # cuenta, si la sesión sigue viva, última revisión
 
 URL_FREE = "https://store.epicgames.com/en-US/free-games"
 URL_LOGIN = ("https://www.epicgames.com/id/login?lang=en-US&noHostRedirect=true"
@@ -75,6 +80,7 @@ MB_OK, MB_YESNO = 0x0, 0x4
 MB_ERR, MB_WARN, MB_INFO = 0x10, 0x30, 0x40
 MB_TOP = 0x40000 | 0x10000  # TOPMOST | SETFOREGROUND
 IDYES = 6
+IDTIMEOUT = 32000
 
 
 def aviso(texto, flags=MB_INFO, segundos=0):
@@ -126,6 +132,27 @@ def cargar_hist():
 
 def guardar_hist(h):
     HIST.write_text(json.dumps(h, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def cargar_estado():
+    try:
+        return json.loads(ESTADO.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def guardar_estado(**cambios):
+    e = cargar_estado()
+    e.update(cambios)
+    try:
+        BASE.mkdir(parents=True, exist_ok=True)
+        ESTADO.write_text(json.dumps(e, indent=2, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def ahora():
+    return f"{dt.datetime.now():%Y-%m-%d %H:%M}"
 
 
 def visible(loc):
@@ -267,23 +294,60 @@ def sesion_activa(page, espera=15):
     return False
 
 
+def cuenta_actual(page):
+    try:
+        return page.locator("egs-navigation").first.get_attribute("displayname") or "?"
+    except PWError:
+        return "?"
+
+
+def esperar_login(page, minutos=10):
+    """Abre la página oficial de login de Epic y espera a que entres tú."""
+    page.goto(URL_LOGIN, wait_until="domcontentloaded")
+    cerrar_cookies(page)
+    aviso_async("Inicia sesión en Epic Games en la ventana del navegador.\n"
+                "Marca 'Recordarme' para que no te lo vuelva a pedir.\n\n"
+                f"Tienes {minutos} minutos.")
+    limite = time.time() + minutos * 60
+    while time.time() < limite:
+        try:
+            page.wait_for_timeout(3000)
+            if "store.epicgames.com" in page.url and sesion_activa(page, 5):
+                cuenta = cuenta_actual(page)
+                log(f"Sesión iniciada: {cuenta}")
+                guardar_estado(cuenta=cuenta, sesion_ok=True, sesion_desde=ahora())
+                return True
+        except PWError:
+            log("Se cerró la ventana del navegador antes de iniciar sesión.")
+            return False
+    log("Se acabó el tiempo para iniciar sesión.")
+    return False
+
+
 def asegurar_sesion(page):
+    """True si hay sesión. Si caducó, avisa claramente y ofrece entrar ya."""
     page.goto(URL_FREE, wait_until="domcontentloaded")
     cerrar_cookies(page)
     if sesion_activa(page):
+        guardar_estado(cuenta=cuenta_actual(page), sesion_ok=True)
         return True
-    log("No hay sesión iniciada; abriendo login.")
-    page.goto(URL_LOGIN, wait_until="domcontentloaded")
-    aviso_async("Inicia sesión en Epic Games en la ventana del navegador.\n"
-                "Marca 'Recordarme' para que no te lo vuelva a pedir.\n\n"
-                "Tienes 10 minutos.")
-    limite = time.time() + 600
-    while time.time() < limite:
-        page.wait_for_timeout(3000)
-        if "store.epicgames.com" in page.url and sesion_activa(page, 5):
-            log("Sesión iniciada.")
-            return True
-    return False
+
+    antes = cargar_estado()
+    caduco = bool(antes.get("cuenta"))
+    log("La sesión de Epic caducó." if caduco else "No hay sesión iniciada.")
+    guardar_estado(sesion_ok=False, sesion_caduco=ahora() if caduco else None)
+    if AUTO:
+        cuenta = f" ({antes['cuenta']})" if caduco else ""
+        r = aviso(f"Tu sesión de Epic Games{cuenta} "
+                  f"{'caducó' if caduco else 'no está iniciada'}, así que no puedo "
+                  "reclamar los juegos gratis.\n\n"
+                  "¿Quieres iniciar sesión ahora?\n"
+                  "(Si dices que no, abre EpicClaimer y usa 'Iniciar sesión' cuando puedas.)",
+                  MB_YESNO | MB_WARN, 15 * 60)
+        if r != IDYES:
+            log("Login pospuesto" + (" (sin respuesta)." if r == IDTIMEOUT else "."))
+            return False
+    return esperar_login(page)
 
 # --------------------------------------------------------------- juegos gratis
 
@@ -437,34 +501,88 @@ def reclamar(page, url):
         return titulo, "reclamado"
     return titulo, f"error: {detalle}"
 
-# ------------------------------------------------------------------------ main
+# ------------------------------------------------------- sesión: entrar/salir
 
-def main():
-    BASE.mkdir(parents=True, exist_ok=True)
-    try:
-        if LOG.exists() and LOG.stat().st_size > 1_000_000:
-            LOG.unlink()
-    except OSError:
-        pass
+def borrar_perfil():
+    """Borra la sesión guardada (cookies del perfil del navegador)."""
+    for _ in range(10):  # el navegador puede tardar en soltar los archivos
+        try:
+            if PERFIL.exists():
+                shutil.rmtree(PERFIL)
+            return True
+        except OSError:
+            time.sleep(1)
+    return False
 
-    if "--desinstalar" in sys.argv:
-        aviso(desinstalar_tarea())
-        return
-    if "--instalar" in sys.argv:
-        aviso(instalar_tarea())
-        return
-    if not una_instancia():
-        log("Ya hay otra ejecución abierta; salgo.")
-        if not AUTO:
-            aviso("EpicClaimer ya se está ejecutando.", MB_WARN)
-        return
-    if not AUTO and ES_WIN and not tarea_existe():
-        r = aviso("¿Quieres que se ejecute solo todos los días a las "
-                  f"{HORA_TAREA}?\n(Si la PC está apagada a esa hora, corre en cuanto la prendas.)",
-                  MB_YESNO | MB_INFO)
-        if r == IDYES:
-            log(instalar_tarea())
 
+def comando_login():
+    """Iniciar sesión, o cambiar de cuenta si ya hay una."""
+    cambiar = False
+    with sync_playwright() as p:
+        ctx = abrir_navegador(p)
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        try:
+            page.goto(URL_FREE, wait_until="domcontentloaded")
+            cerrar_cookies(page)
+            if sesion_activa(page):
+                cuenta = cuenta_actual(page)
+                guardar_estado(cuenta=cuenta, sesion_ok=True)
+                r = aviso(f"Ya tienes sesión iniciada como:\n\n    {cuenta}\n\n"
+                          "¿Quieres cambiar de cuenta?", MB_YESNO | MB_INFO)
+                if r != IDYES:
+                    return
+                cambiar = True
+            else:
+                ok = esperar_login(page)
+        finally:
+            try:
+                ctx.close()
+            except Exception:
+                pass
+        if not cambiar:
+            _resultado_login(ok)
+            return
+
+    log("Cambiando de cuenta: borrando la sesión anterior.")
+    if not borrar_perfil():
+        aviso("No pude borrar la sesión anterior (¿el navegador sigue abierto?).", MB_ERR)
+        return
+    guardar_estado(cuenta=None, sesion_ok=False)
+    with sync_playwright() as p:
+        ctx = abrir_navegador(p)
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        try:
+            ok = esperar_login(page)
+        finally:
+            try:
+                ctx.close()
+            except Exception:
+                pass
+    _resultado_login(ok)
+
+
+def _resultado_login(ok):
+    if ok:
+        aviso(f"Listo, sesión iniciada como:\n\n    {cargar_estado().get('cuenta', '?')}\n\n"
+              "Ya puedo reclamar los juegos gratis por ti.")
+    else:
+        aviso("No se inició sesión. Puedes intentarlo otra vez cuando quieras.", MB_WARN)
+
+
+def comando_logout():
+    cuenta = cargar_estado().get("cuenta")
+    if borrar_perfil():
+        guardar_estado(cuenta=None, sesion_ok=False, sesion_caduco=None)
+        log(f"Sesión cerrada ({cuenta or 'sin cuenta'}).")
+        aviso("Sesión cerrada. Se borró la sesión de Epic guardada en esta PC."
+              + (f"\n(Cuenta: {cuenta})" if cuenta else ""))
+    else:
+        aviso("No pude borrar la sesión (¿el navegador sigue abierto?).\n"
+              "Ciérralo e inténtalo otra vez.", MB_ERR)
+
+# ------------------------------------------------------------------ ejecución
+
+def comando_reclamar():
     log("===== Inicio =====")
     hist = cargar_hist()
     resultados = []
@@ -473,11 +591,11 @@ def main():
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         try:
             if not asegurar_sesion(page):
-                log("No se inició sesión a tiempo.")
-                aviso("No se inició sesión en Epic Games, no reclamé nada.\n"
-                      "Vuelve a abrir EpicClaimer cuando puedas.", MB_WARN, 300 if AUTO else 0)
+                if not AUTO:  # en --auto ya se avisó en asegurar_sesion
+                    aviso("No se inició sesión en Epic Games, no reclamé nada.\n"
+                          "Vuelve a intentarlo con 'Iniciar sesión'.", MB_WARN)
                 return
-            usuario = page.locator("egs-navigation").first.get_attribute("displayname") or "?"
+            usuario = cuenta_actual(page)
             log(f"Cuenta: {usuario}")
             urls = juegos_gratis(page)
             log(f"Juegos gratis ahorita: {len(urls)}")
@@ -499,6 +617,7 @@ def main():
             except Exception:
                 pass
 
+    guardar_estado(ultima_revision=ahora())
     nuevos = [t for t, e in resultados if e == "reclamado"]
     fallas = [f"• {t}: {e}" for t, e in resultados if e.startswith("error")]
     log(f"Fin. Nuevos: {len(nuevos)} | Con error: {len(fallas)}")
@@ -512,6 +631,131 @@ def main():
             partes.append("Nada nuevo: ya tienes todos los juegos gratis de ahorita."
                           if resultados else "No encontré juegos gratis ahorita.")
         aviso("\n\n".join(partes), MB_WARN if fallas else MB_INFO, 120 if AUTO else 0)
+
+
+
+# ----------------------------------------------------------------------- menú
+
+def _lanzar(arg):
+    """Corre una acción en otro proceso para que el menú no se congele."""
+    if getattr(sys, "frozen", False):
+        cmd = [sys.executable, arg]
+    else:
+        cmd = [sys.executable, str(Path(__file__).resolve()), arg]
+    subprocess.Popen(cmd, creationflags=NO_WINDOW)
+
+
+def menu():
+    import tkinter as tk
+    from tkinter import messagebox
+
+    root = tk.Tk()
+    root.title(APP)
+    root.resizable(False, False)
+    marco = tk.Frame(root, padx=18, pady=14)
+    marco.pack()
+
+    tk.Label(marco, text="EpicClaimer", font=("Segoe UI", 15, "bold")).pack(anchor="w")
+    tk.Label(marco, text="Reclama solo los juegos gratis de Epic Games Store",
+             font=("Segoe UI", 9), fg="#555").pack(anchor="w", pady=(0, 10))
+    lbl_cuenta = tk.Label(marco, font=("Segoe UI", 10), justify="left")
+    lbl_cuenta.pack(anchor="w")
+    lbl_info = tk.Label(marco, font=("Segoe UI", 9), fg="#555", justify="left")
+    lbl_info.pack(anchor="w", pady=(2, 12))
+
+    def boton(texto, accion):
+        b = tk.Button(marco, text=texto, width=34, font=("Segoe UI", 10), command=accion)
+        b.pack(pady=3)
+        return b
+
+    def cerrar_sesion():
+        if messagebox.askyesno(APP, "¿Cerrar sesión de Epic en esta PC?\n"
+                                    "Tendrás que volver a iniciar sesión para reclamar juegos."):
+            _lanzar("--logout")
+
+    tarea_cache = [tarea_existe()]  # schtasks es lento: no consultarlo cada 3 s
+
+    def alternar_tarea():
+        msg = desinstalar_tarea() if tarea_existe() else instalar_tarea()
+        tarea_cache[0] = tarea_existe()
+        messagebox.showinfo(APP, msg)
+        refrescar()
+
+    def ver_registro():
+        if LOG.exists() and ES_WIN:
+            os.startfile(LOG)
+        else:
+            messagebox.showinfo(APP, "Todavía no hay registro.")
+
+    boton("Reclamar juegos gratis ahora", lambda: _lanzar("--reclamar"))
+    btn_login = boton("Iniciar sesión", lambda: _lanzar("--login"))
+    btn_logout = boton("Cerrar sesión", cerrar_sesion)
+    btn_tarea = boton("", alternar_tarea)
+    boton("Ver registro", ver_registro)
+
+    def refrescar():
+        e = cargar_estado()
+        cuenta = e.get("cuenta")
+        if cuenta and e.get("sesion_ok", True):
+            lbl_cuenta.config(text=f"✔ Sesión iniciada: {cuenta}", fg="#1a7f37")
+            btn_login.config(text="Cambiar de cuenta")
+            btn_logout.config(state="normal")
+        elif cuenta:
+            lbl_cuenta.config(text=f"⚠ La sesión de {cuenta} caducó.\n"
+                                   "   Pulsa 'Iniciar sesión' para volver a entrar.", fg="#b35900")
+            btn_login.config(text="Iniciar sesión")
+            btn_logout.config(state="normal")
+        else:
+            lbl_cuenta.config(text="✖ Sin sesión: pulsa 'Iniciar sesión'.", fg="#b42318")
+            btn_login.config(text="Iniciar sesión")
+            btn_logout.config(state="disabled")
+        hay_tarea = tarea_cache[0]
+        btn_tarea.config(text=("Desactivar" if hay_tarea else "Activar") + " tarea diaria")
+        lbl_info.config(text=f"Última revisión: {e.get('ultima_revision') or 'nunca'}\n"
+                             f"Tarea diaria ({HORA_TAREA}): {'activa' if hay_tarea else 'apagada'}")
+
+    def ciclo():
+        refrescar()
+        root.after(3000, ciclo)
+
+    ciclo()
+    if ES_WIN and not tarea_cache[0] and not cargar_estado().get("pregunto_tarea"):
+        guardar_estado(pregunto_tarea=True)
+        root.after(300, lambda: messagebox.askyesno(
+            APP, f"¿Quieres que se ejecute solo todos los días a las {HORA_TAREA}?\n"
+                 "(Si la PC está apagada a esa hora, corre en cuanto la prendas.)")
+            and alternar_tarea())
+    root.mainloop()
+
+# ------------------------------------------------------------------------ main
+
+def main():
+    BASE.mkdir(parents=True, exist_ok=True)
+    try:
+        if LOG.exists() and LOG.stat().st_size > 1_000_000:
+            LOG.unlink()
+    except OSError:
+        pass
+
+    args = set(sys.argv[1:])
+    if "--desinstalar" in args:
+        aviso(desinstalar_tarea())
+        return
+    if "--instalar" in args:
+        aviso(instalar_tarea())
+        return
+    acciones = {"--auto": comando_reclamar, "--reclamar": comando_reclamar,
+                "--login": comando_login, "--logout": comando_logout}
+    accion = next((f for a, f in acciones.items() if a in args), None)
+    if accion is None:
+        menu()
+        return
+    if not una_instancia():
+        log("Ya hay otra ejecución abierta; salgo.")
+        if not AUTO:
+            aviso("EpicClaimer ya está trabajando; espera a que termine.", MB_WARN)
+        return
+    accion()
 
 
 if __name__ == "__main__":

@@ -31,10 +31,27 @@ pip install -r requirements.txt
 python epic_claimer.py
 ```
 
+## Menú
+Al abrir `EpicClaimer.exe` sin argumentos aparece una ventana con:
+- Estado de la cuenta: **✔ Sesión iniciada: TuNombre**, **⚠ La sesión caducó** o **✖ Sin sesión**.
+- **Reclamar juegos gratis ahora**
+- **Iniciar sesión / Cambiar de cuenta**: abre la página oficial de login de Epic; tú escribes tus datos (la app nunca guarda tu contraseña, solo la sesión del navegador).
+- **Cerrar sesión**: borra la sesión guardada en esta PC.
+- **Activar / Desactivar tarea diaria**
+- **Ver registro**
+
+## Sesión caducada
+Si Epic cierra tu sesión, la tarea diaria lo detecta, lo anota en el registro y te pregunta
+"¿Quieres iniciar sesión ahora?" (la ventana se cierra sola a los 15 min si no estás).
+El menú muestra el aviso **⚠ La sesión de … caducó** hasta que vuelvas a entrar.
+
 ## Argumentos
 | Comando | Acción |
 |---|---|
-| `EpicClaimer.exe` | Revisa y reclama (pide login la 1a vez, ofrece crear la tarea diaria) |
+| `EpicClaimer.exe` | Abre el menú (la 1a vez ofrece crear la tarea diaria) |
+| `EpicClaimer.exe --reclamar` | Revisa y reclama ahora |
+| `EpicClaimer.exe --login` | Iniciar sesión / cambiar de cuenta |
+| `EpicClaimer.exe --logout` | Cerrar sesión (borra `perfil\`) |
 | `EpicClaimer.exe --instalar` | Crea la tarea diaria |
 | `EpicClaimer.exe --desinstalar` | Borra la tarea diaria |
 | `EpicClaimer.exe --auto` | Modo silencioso (lo usa la tarea) |
@@ -44,6 +61,7 @@ python epic_claimer.py
 - `registro.txt` — log de cada ejecución
 - `historial.json` — juegos reclamados
 - `perfil\` — sesión del navegador
+- `estado.json` — cuenta, si la sesión sigue activa, última revisión
 
 ## Selectores clave (si Epic cambia su página, ajustar aquí)
 - Sesión: `egs-navigation[isloggedin="true"]`
@@ -56,3 +74,4 @@ python epic_claimer.py
 ## Pendiente / ideas
 - Probar en Windows real (no se ha probado el flujo completo contra la tienda).
 - Icono de bandeja (tray) opcional.
+- Opcional: guardar correo/contraseña en el Administrador de credenciales de Windows para autollenar el login.
