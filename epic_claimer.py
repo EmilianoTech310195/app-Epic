@@ -52,6 +52,12 @@ URL_API = ("https://store-site-backend-static-ipv4.ak.epicgames.com/freeGamesPro
            "?locale=en-US&country=MX&allowCountries=MX")
 
 SEL_COMPRA = 'button[data-testid="purchase-cta-button"]'
+# Si Epic cambia el data-testid, se busca el botón por su texto (en orden de prioridad)
+TEXTOS_COMPRA = [
+    r"get", r"get free", r"in library", r"owned", r"in your library",
+    r"see base game", r"requires base game", r"buy now", r"pre-purchase",
+    r"coming soon", r"unavailable",
+]
 SEL_IFRAME = "#webPurchaseContainer iframe"
 SEL_GRATIS = 'a:has(span:text-is("Free Now"))'
 SEL_CONTINUE = 'button:has-text("Continue")'
@@ -735,13 +741,34 @@ def guardar_captura(page, motivo):
 
 # ------------------------------------------------------------------- botones
 
+def boton_compra(page):
+    """El botón principal (Get / In Library / Buy Now...) o None."""
+    try:
+        por_id = page.locator(SEL_COMPRA)
+        for k in range(por_id.count()):
+            if por_id.nth(k).is_visible():
+                return por_id.nth(k)
+        for t in TEXTOS_COMPRA:
+            patron = re.compile(rf"^\s*{t}\s*$", re.I)
+            for loc in (page.get_by_role("button", name=patron),
+                        page.locator("button, a[role=button]").filter(has_text=patron)):
+                for k in range(loc.count()):
+                    b = loc.nth(k)
+                    if b.is_visible() and patron.match(" ".join((b.inner_text() or "").split())):
+                        return b
+    except PWError:
+        pass
+    return None
+
+
 def texto_boton(page, titulo=""):
-    """Espera el botón de compra pasando edad / avisos. Devuelve su texto."""
-    compra = page.locator(SEL_COMPRA).first
+    """Espera el botón de compra pasando edad / avisos. Devuelve (texto, botón)."""
+    compra = None
     edad_hecha = False
     limite = time.time() + 60
     while time.time() < limite:
-        if visible(page.locator(SEL_COMPRA)):
+        compra = boton_compra(page)
+        if compra is not None:
             break
         if not edad_hecha and visible(page.locator(SEL_EDAD)):
             edad_hecha = True
@@ -761,11 +788,14 @@ def texto_boton(page, titulo=""):
         raise RuntimeError("no apareció el botón Get (revisa la captura en 'capturas')")
     texto = ""
     for _ in range(30):
-        texto = " ".join((compra.inner_text() or "").split()).lower()
+        try:
+            texto = " ".join((compra.inner_text() or "").split()).lower()
+        except PWError:
+            compra = boton_compra(page) or compra
         if texto and "loading" not in texto:
             break
         page.wait_for_timeout(500)
-    return texto
+    return texto, compra
 
 
 def abrir_checkout(page, segundos=45):
@@ -820,7 +850,7 @@ def reclamar(page, url):
     page.goto(url, wait_until="domcontentloaded")
     page.wait_for_timeout(1500)
     titulo = (page.title() or url).split(" | ")[0].strip() or url
-    texto = texto_boton(page, titulo)
+    texto, boton = texto_boton(page, titulo)
 
     if "in library" in texto or "owned" in texto or "in your library" in texto:
         return titulo, "ya lo tenías"
@@ -829,9 +859,15 @@ def reclamar(page, url):
     if texto not in ("get", "get free"):
         return titulo, f"omitido (botón: '{texto}')"  # nunca compra nada de paga
 
-    page.locator(SEL_COMPRA).first.click()
+    if not sesion_activa(page, 10):
+        guardar_captura(page, "sin-sesion")
+        guardar_estado(sesion_ok=False)
+        return titulo, ("error: en esta página Epic muestra la sesión cerrada "
+                        "('Sign in'); vuelve a 'Iniciar sesión'")
+    boton.scroll_into_view_if_needed(timeout=5000)
+    boton.click()
     if not abrir_checkout(page):
-        if "in library" in texto_boton(page):
+        if "in library" in texto_boton(page)[0]:
             return titulo, "reclamado"
         return titulo, "error: no se abrió la ventana de pedido"
 
@@ -856,7 +892,7 @@ def reclamar(page, url):
         return titulo, "reclamado"
     # comprobación final: recargar y ver si ya está en la biblioteca
     page.goto(url, wait_until="domcontentloaded")
-    if "in library" in texto_boton(page):
+    if "in library" in texto_boton(page)[0]:
         return titulo, "reclamado"
     return titulo, f"error: {detalle}"
 
