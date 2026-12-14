@@ -39,6 +39,7 @@ Al abrir `EpicClaimer.exe` sin argumentos aparece una ventana con:
 - **Iniciar sesión / Cambiar de cuenta**: abre una ventana NORMAL de tu navegador (sin control de la app, porque Epic bloquea el login en navegadores automatizados con "Incorrect response"). Inicias sesión, marcas **Remember me** y cierras la ventana; la app revisa que la sesión quedó guardada. Nunca guarda tu contraseña.
 - **Cerrar sesión**: borra la sesión guardada en esta PC.
 - **Activar / Desactivar tarea diaria**
+- **Fecha de nacimiento (para juegos +18)**: se pide una vez y se usa para llenar sola la pantalla de edad de Epic.
 - **Ver registro**
 
 ## Sesión caducada
@@ -62,7 +63,8 @@ El menú muestra el aviso **⚠ La sesión de … caducó** hasta que vuelvas a 
 - `registro.txt` — log de cada ejecución
 - `historial.json` — juegos reclamados
 - `perfil\` — sesión del navegador
-- `estado.json` — cuenta, si la sesión sigue activa, última revisión
+- `estado.json` — cuenta, sesión, navegador, fecha de nacimiento, última revisión
+- `capturas\` — foto de la página cuando algo falla (últimas 20)
 
 ## Selectores clave (si Epic cambia su página, ajustar aquí)
 - Sesión: `egs-navigation[isloggedin="true"]`

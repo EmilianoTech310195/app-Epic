@@ -20,6 +20,7 @@ import ctypes
 import datetime as dt
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -42,6 +43,7 @@ PERFIL = BASE / "perfil"
 LOG = BASE / "registro.txt"
 HIST = BASE / "historial.json"
 ESTADO = BASE / "estado.json"  # cuenta, si la sesión sigue viva, última revisión
+CAPTURAS = BASE / "capturas"   # foto de la página cuando algo falla
 
 URL_FREE = "https://store.epicgames.com/en-US/free-games"
 URL_LOGIN = ("https://www.epicgames.com/id/login?lang=en-US&noHostRedirect=true"
@@ -307,6 +309,7 @@ def abrir_navegador(p):
         try:
             ctx = p.chromium.launch_persistent_context(
                 str(PERFIL / clave), headless=False, locale="en-US",
+                chromium_sandbox=True,  # sin esto sale el letrero "--no-sandbox"
                 viewport={"width": 1280, "height": 860}, **opciones)
             ctx.add_cookies(_cookies_iniciales())
             log(f"Navegador: {nombre}" + ("" if clave == elegido else
@@ -511,12 +514,251 @@ def juegos_gratis(page):
 
 # ------------------------------------------------------------------- reclamar
 
-def texto_boton(page):
+# ------------------------------------------------- fecha de nacimiento (+18)
+
+MESES = ["January", "February", "March", "April", "May", "June", "July",
+         "August", "September", "October", "November", "December"]
+
+
+def fecha_nacimiento():
+    """(año, mes, día) guardada, o None."""
+    try:
+        y, m, d = (int(x) for x in cargar_estado().get("fecha_nacimiento", "").split("-"))
+        dt.date(y, m, d)
+        return y, m, d
+    except Exception:
+        return None
+
+
+def pedir_fecha_nacimiento():
+    """Ventanita para escribir la fecha de nacimiento. Devuelve (a, m, d) o None."""
+    try:
+        import tkinter as tk
+    except ImportError:
+        return None
+    actual = fecha_nacimiento()
+    res = {}
+    root = tk.Tk()
+    root.title(APP)
+    root.resizable(False, False)
+    root.attributes("-topmost", True)
+    f = tk.Frame(root, padx=16, pady=12)
+    f.pack()
+    tk.Label(f, text="Tu fecha de nacimiento", font=("Segoe UI", 12, "bold")).grid(
+        row=0, column=0, columnspan=6, sticky="w")
+    tk.Label(f, text="Epic la pide en juegos para mayores de edad.\n"
+                     "Se guarda solo en esta PC.", font=("Segoe UI", 9), fg="#555",
+             justify="left").grid(row=1, column=0, columnspan=6, sticky="w", pady=(0, 8))
+    campos = []
+    for col, (txt, ancho, val) in enumerate([("Día", 3, actual and actual[2]),
+                                             ("Mes", 3, actual and actual[1]),
+                                             ("Año", 5, actual and actual[0])]):
+        tk.Label(f, text=txt, font=("Segoe UI", 10)).grid(row=2, column=col * 2, padx=(0, 4))
+        e = tk.Entry(f, width=ancho, font=("Segoe UI", 11), justify="center")
+        if val:
+            e.insert(0, str(val))
+        e.grid(row=2, column=col * 2 + 1, padx=(0, 10))
+        campos.append(e)
+    error = tk.Label(f, text="", fg="#b42318", font=("Segoe UI", 9))
+    error.grid(row=3, column=0, columnspan=6, sticky="w")
+
+    def guardar(_=None):
+        try:
+            d, m, y = (int(c.get()) for c in campos)
+            fecha = dt.date(y, m, d)
+            if not (1900 < y <= dt.date.today().year):
+                raise ValueError
+        except ValueError:
+            error.config(text="Fecha no válida (ej. 25 / 3 / 1995).")
+            return
+        guardar_estado(fecha_nacimiento=f"{fecha:%Y-%m-%d}")
+        res["f"] = (y, m, d)
+        root.destroy()
+
+    tk.Button(f, text="Guardar", width=12, command=guardar).grid(
+        row=4, column=0, columnspan=6, pady=(8, 0))
+    root.bind("<Return>", guardar)
+    campos[0].focus_force()
+    root.mainloop()
+    return res.get("f")
+
+
+SEL_EDAD = "text=/date of birth|birthdate|enter your age|fecha de nacimiento/i >> visible=true"
+
+
+def _candidatos(campo, fecha):
+    y, m, d = fecha
+    if campo == "month":
+        return [MESES[m - 1], MESES[m - 1][:3], f"{m:02d}", str(m)]
+    if campo == "day":
+        return [f"{d:02d}", str(d)]
+    return [str(y)]
+
+
+def _elegir_opcion(page, campo, fecha):
+    """Escoge el valor en una lista desplegable ya abierta."""
+    for c in _candidatos(campo, fecha):
+        patron = re.compile(rf"^\s*{re.escape(c)}\s*$", re.I)
+        for loc in (page.get_by_role("option", name=patron),
+                    page.locator(f"#{campo}_menu li").filter(has_text=patron),
+                    page.locator("li:visible").filter(has_text=patron)):
+            try:
+                if visible(loc):
+                    loc.first.scroll_into_view_if_needed(timeout=2000)
+                    loc.first.click(timeout=3000)
+                    return True
+            except PWError:
+                pass
+    return False
+
+
+def llenar_edad(page, fecha):
+    """Llena el formulario de fecha de nacimiento de Epic. True si lo logró."""
+    campos = ("month", "day", "year")
+    # 1) <select> normales
+    selects = page.locator("select:visible")
+    if selects.count() >= 3:
+        hechos = 0
+        for k in range(selects.count()):
+            sel = selects.nth(k)
+            info = " ".join(filter(None, [sel.get_attribute("id"), sel.get_attribute("name"),
+                                          sel.get_attribute("aria-label")])).lower()
+            campo = next((c for c in campos if c in info), campos[k] if k < 3 else None)
+            if not campo:
+                continue
+            for c in _candidatos(campo, fecha):
+                try:
+                    sel.select_option(label=c, timeout=1500)
+                    hechos += 1
+                    break
+                except PWError:
+                    try:
+                        sel.select_option(value=c, timeout=1500)
+                        hechos += 1
+                        break
+                    except PWError:
+                        pass
+        return hechos >= 3
+    # 2) campos de texto (MM / DD / YYYY)
+    entradas = page.locator('input:visible:not([type="hidden"]):not([type="checkbox"])')
+    if entradas.count() >= 3:
+        y, m, d = fecha
+        valores = {"month": f"{m:02d}", "day": f"{d:02d}", "year": str(y)}
+        hechos = 0
+        for k in range(entradas.count()):
+            e = entradas.nth(k)
+            info = " ".join(filter(None, [e.get_attribute("id"), e.get_attribute("name"),
+                                          e.get_attribute("placeholder"),
+                                          e.get_attribute("aria-label")])).lower()
+            campo = next((c for c in campos if c in info), None)
+            campo = campo or {"mm": "month", "dd": "day", "yyyy": "year"}.get(info.strip())
+            if campo:
+                e.fill(valores[campo])
+                hechos += 1
+        if hechos >= 3:
+            return True
+    # 3) listas desplegables propias de Epic (#month_toggle, combobox, ...)
+    hechos = 0
+    for orden, campo in enumerate(campos):
+        toggle = page.locator(f"#{campo}_toggle")
+        if not visible(toggle):
+            botones = page.locator('[role="combobox"]:visible, button[aria-haspopup]:visible')
+            elegido = None
+            for k in range(botones.count()):
+                b = botones.nth(k)
+                info = " ".join(filter(None, [b.get_attribute("id"),
+                                              b.get_attribute("aria-label"),
+                                              (b.inner_text() or "")])).lower()
+                if campo in info:
+                    elegido = b
+                    break
+            if elegido is None and botones.count() >= 3:
+                elegido = botones.nth(orden)
+            if elegido is None:
+                continue
+            toggle = elegido
+        try:
+            toggle.first.click(timeout=3000) if hasattr(toggle, "first") else toggle.click()
+            page.wait_for_timeout(400)
+            if _elegir_opcion(page, campo, fecha):
+                hechos += 1
+            else:
+                page.keyboard.press("Escape")
+        except PWError:
+            pass
+        page.wait_for_timeout(300)
+    return hechos >= 3
+
+
+def resolver_edad(page, titulo):
+    """Pantalla de 'pon tu fecha de nacimiento'. True si se pasó."""
+    fecha = fecha_nacimiento()
+    if not fecha:
+        log("Epic pide fecha de nacimiento y no la tengo guardada; te la pregunto.")
+        fecha = pedir_fecha_nacimiento()
+    if fecha:
+        try:
+            if llenar_edad(page, fecha):
+                page.locator('button:has-text("Continue"), #btn_age_continue').first.click(
+                    timeout=5000)
+                page.wait_for_timeout(2500)
+                if not visible(page.locator(SEL_EDAD)):
+                    log("  Fecha de nacimiento puesta.")
+                    return True
+        except PWError as e:
+            log(f"  No pude llenar la fecha: {(str(e).splitlines() or [''])[0][:120]}")
+    # respaldo: que la pongas tú
+    log("  No pude poner la fecha solo; esperando a que la pongas en el navegador.")
+    guardar_captura(page, "edad")
+    aviso_async(f"Epic pide tu fecha de nacimiento para:\n{titulo}\n\n"
+                "No pude llenarla solo. Ponla en la ventana del navegador y pulsa "
+                "Continue (tienes 3 minutos).")
+    limite = time.time() + 180
+    while time.time() < limite:
+        page.wait_for_timeout(2000)
+        if not visible(page.locator(SEL_EDAD)):
+            return True
+    return False
+
+
+def guardar_captura(page, motivo):
+    try:
+        CAPTURAS.mkdir(parents=True, exist_ok=True)
+        viejas = sorted(CAPTURAS.glob("*.png"))
+        for v in viejas[:-20]:  # guardar solo las últimas 20
+            v.unlink()
+        ruta = CAPTURAS / f"{dt.datetime.now():%Y%m%d-%H%M%S}-{motivo}.png"
+        page.screenshot(path=str(ruta), timeout=10000)
+        log(f"  Captura guardada: {ruta}")
+    except Exception:
+        pass
+
+# ------------------------------------------------------------------- botones
+
+def texto_boton(page, titulo=""):
+    """Espera el botón de compra pasando edad / avisos. Devuelve su texto."""
     compra = page.locator(SEL_COMPRA).first
-    page.locator(SEL_COMPRA).or_(page.locator(SEL_CONTINUE)).first.wait_for(timeout=40000)
-    if not visible(page.locator(SEL_COMPRA)) and visible(page.locator(SEL_CONTINUE)):
-        page.locator(SEL_CONTINUE).first.click()  # aviso de contenido maduro
-    compra.wait_for(timeout=30000)
+    edad_hecha = False
+    limite = time.time() + 60
+    while time.time() < limite:
+        if visible(page.locator(SEL_COMPRA)):
+            break
+        if not edad_hecha and visible(page.locator(SEL_EDAD)):
+            edad_hecha = True
+            if not resolver_edad(page, titulo or page.url):
+                raise RuntimeError("no se pudo pasar la pantalla de fecha de nacimiento")
+            limite = time.time() + 40
+            continue
+        cont = page.locator(SEL_CONTINUE)  # aviso de contenido maduro, etc.
+        if visible(cont):
+            try:
+                cont.first.click(timeout=3000)
+            except PWError:
+                pass
+        page.wait_for_timeout(1000)
+    else:
+        guardar_captura(page, "sin-boton")
+        raise RuntimeError("no apareció el botón Get (revisa la captura en 'capturas')")
     texto = ""
     for _ in range(30):
         texto = " ".join((compra.inner_text() or "").split()).lower()
@@ -576,10 +818,11 @@ def esperar_resultado(page, fr, titulo):
 
 def reclamar(page, url):
     page.goto(url, wait_until="domcontentloaded")
-    texto = texto_boton(page)
+    page.wait_for_timeout(1500)
     titulo = (page.title() or url).split(" | ")[0].strip() or url
+    texto = texto_boton(page, titulo)
 
-    if "in library" in texto or "owned" in texto:
+    if "in library" in texto or "owned" in texto or "in your library" in texto:
         return titulo, "ya lo tenías"
     if "base game" in texto:
         return titulo, "requiere el juego base"
@@ -597,6 +840,7 @@ def reclamar(page, url):
     try:
         pedir.wait_for(timeout=60000)
     except PWTimeout:
+        guardar_captura(page, "sin-place-order")
         return titulo, "error: no apareció 'Place Order'"
     page.wait_for_timeout(800)
     pedir.click()
@@ -606,6 +850,8 @@ def reclamar(page, url):
         pass
 
     ok, detalle = esperar_resultado(page, fr, titulo)
+    if not ok:
+        guardar_captura(page, "pedido")
     if ok:
         return titulo, "reclamado"
     # comprobación final: recargar y ver si ya está en la biblioteca
@@ -716,7 +962,9 @@ def _reclamar_todo():
                     titulo, estado = reclamar(page, url)
                 except Exception as e:
                     linea = (str(e).splitlines() or [""])[0][:150]
-                    titulo, estado = url, f"error: {type(e).__name__}: {linea}"
+                    titulo = url.rstrip("/").split("/")[-1].replace("-", " ").title()
+                    estado = f"error: {linea}"
+                    guardar_captura(page, "error")
                 log(f"  {titulo} -> {estado}")
                 resultados.append((titulo, estado))
                 if estado == "reclamado":
@@ -828,6 +1076,7 @@ def menu():
     btn_login = boton("Iniciar sesión", lambda: _lanzar("--login"))
     btn_logout = boton("Cerrar sesión", cerrar_sesion)
     btn_tarea = boton("", alternar_tarea)
+    boton("Fecha de nacimiento (para juegos +18)", lambda: _lanzar("--fecha"))
     boton("Ver registro", ver_registro)
 
     def refrescar():
@@ -892,7 +1141,8 @@ def main():
         aviso(instalar_tarea())
         return
     acciones = {"--auto": comando_reclamar, "--reclamar": comando_reclamar,
-                "--login": comando_login, "--logout": comando_logout}
+                "--login": comando_login, "--logout": comando_logout,
+                "--fecha": pedir_fecha_nacimiento}
     accion = next((f for a, f in acciones.items() if a in args), None)
     if accion is None:
         menu()
