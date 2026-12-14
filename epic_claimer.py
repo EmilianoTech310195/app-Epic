@@ -410,6 +410,14 @@ def login_manual(minutos=15):
         return False
 
     log(f"Abriendo {nombre} normal para iniciar sesión.")
+    guardar_estado(trabajando=f"Esperando a que inicies sesión y CIERRES la ventana de {nombre}…")
+    try:
+        return _esperar_ventana(exe, carpeta, nombre, minutos)
+    finally:
+        guardar_estado(trabajando=None)
+
+
+def _esperar_ventana(exe, carpeta, nombre, minutos):
     proc = subprocess.Popen([str(exe), f"--user-data-dir={carpeta}", "--no-first-run",
                              "--no-default-browser-check", "--new-window", URL_LOGIN])
     aviso_async(f"Se abrió una ventana de {nombre}.\n\n"
@@ -429,6 +437,7 @@ def login_manual(minutos=15):
             return False
         time.sleep(2)
     time.sleep(2)
+    guardar_estado(trabajando="Revisando que la sesión quedó guardada…")
     return verificar_sesion()
 
 
@@ -669,6 +678,14 @@ def comando_logout():
 # ------------------------------------------------------------------ ejecución
 
 def comando_reclamar():
+    guardar_estado(trabajando="Reclamando juegos gratis…")
+    try:
+        _reclamar_todo()
+    finally:
+        guardar_estado(trabajando=None)
+
+
+def _reclamar_todo():
     log("===== Inicio =====")
     hist = cargar_hist()
     resultados = []
@@ -756,7 +773,10 @@ def menu():
     lbl_cuenta = tk.Label(marco, font=("Segoe UI", 10), justify="left")
     lbl_cuenta.pack(anchor="w")
     lbl_info = tk.Label(marco, font=("Segoe UI", 9), fg="#555", justify="left")
-    lbl_info.pack(anchor="w", pady=(2, 12))
+    lbl_info.pack(anchor="w", pady=(2, 4))
+    lbl_trabajo = tk.Label(marco, font=("Segoe UI", 9, "bold"), fg="#1f4fbf",
+                           justify="left", wraplength=300)
+    lbl_trabajo.pack(anchor="w", pady=(0, 8))
 
     def boton(texto, accion):
         b = tk.Button(marco, text=texto, width=34, font=("Segoe UI", 10), command=accion)
@@ -826,6 +846,8 @@ def menu():
             lbl_cuenta.config(text="✖ Sin sesión: pulsa 'Iniciar sesión'.", fg="#b42318")
             btn_login.config(text="Iniciar sesión")
             btn_logout.config(state="disabled")
+        trabajo = e.get("trabajando")
+        lbl_trabajo.config(text=f"⏳ {trabajo}" if trabajo else "")
         hay_tarea = tarea_cache[0]
         btn_tarea.config(text=("Desactivar" if hay_tarea else "Activar") + " tarea diaria")
         lbl_info.config(text=f"Última revisión: {e.get('ultima_revision') or 'nunca'}\n"
@@ -837,6 +859,12 @@ def menu():
 
     if "navegador" not in cargar_estado():
         guardar_estado(navegador=navegador_elegido())
+    if not una_instancia():  # si no hay ningún proceso trabajando, limpiar aviso viejo
+        pass
+    else:
+        guardar_estado(trabajando=None)
+        if _MUTEX:
+            ctypes.windll.kernel32.CloseHandle(_MUTEX)
     ciclo()
     if ES_WIN and not tarea_cache[0] and not cargar_estado().get("pregunto_tarea"):
         guardar_estado(pregunto_tarea=True)
@@ -872,7 +900,9 @@ def main():
     if not una_instancia():
         log("Ya hay otra ejecución abierta; salgo.")
         if not AUTO:
-            aviso("EpicClaimer ya está trabajando; espera a que termine.", MB_WARN)
+            ocupado = cargar_estado().get("trabajando") or "Ya hay una tarea en curso."
+            aviso(f"EpicClaimer está ocupado:\n\n{ocupado}\n\n"
+                  "Espera a que termine e inténtalo otra vez.", MB_WARN)
         return
     accion()
 
