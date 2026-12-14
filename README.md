@@ -3,7 +3,7 @@
 App local para Windows (.exe) que reclama automáticamente los juegos gratis de Epic Games Store en tu cuenta.
 
 ## Cómo funciona
-- Python + Playwright usando **Edge** instalado (`channel="msedge"`, respaldo Chrome). No descarga navegadores.
+- Python + Playwright usando tu navegador instalado: **Chrome** por defecto; se puede cambiar en el menú a Edge, Brave o Vivaldi. No descarga navegadores.
 - Perfil persistente en `%LOCALAPPDATA%\EpicClaimer\perfil\` → inicias sesión una vez y se queda guardada.
 - Lee los juegos con "Free Now" de `https://store.epicgames.com/en-US/free-games` (respaldo: API `freeGamesPromotions`).
 - Por cada juego: si el botón dice **Get** → Get → Place Order → espera "Thanks for your order!". Nunca hace clic en "Buy Now".
@@ -33,6 +33,7 @@ python epic_claimer.py
 
 ## Menú
 Al abrir `EpicClaimer.exe` sin argumentos aparece una ventana con:
+- **Navegador**: Chrome, Edge, Brave o Vivaldi (solo muestra los que tienes instalados). Cada uno guarda su propia sesión.
 - Estado de la cuenta: **✔ Sesión iniciada: TuNombre**, **⚠ La sesión caducó** o **✖ Sin sesión**.
 - **Reclamar juegos gratis ahora**
 - **Iniciar sesión / Cambiar de cuenta**: abre la página oficial de login de Epic; tú escribes tus datos (la app nunca guarda tu contraseña, solo la sesión del navegador).

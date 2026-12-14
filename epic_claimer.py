@@ -2,7 +2,7 @@
 """
 EpicClaimer - reclama solo los juegos gratis de Epic Games Store.
 
-Usa tu Edge (o Chrome) con un perfil aparte donde inicias sesion una vez.
+Usa tu Chrome (o Edge, Brave, Vivaldi; se elige en el menu) con un perfil aparte donde inicias sesion una vez.
 Solo hace clic cuando el boton dice "Get" (gratis); nunca compra nada de paga.
 
 Uso:
@@ -254,23 +254,69 @@ def _cookies_iniciales():
     ]
 
 
+# clave -> (nombre, canal de Playwright o None, rutas posibles del .exe)
+NAVEGADORES = {
+    "chrome": ("Google Chrome", "chrome", [
+        r"%ProgramFiles%\Google\Chrome\Application\chrome.exe",
+        r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe",
+        r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"]),
+    "msedge": ("Microsoft Edge", "msedge", [
+        r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe",
+        r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"]),
+    "brave": ("Brave", None, [
+        r"%ProgramFiles%\BraveSoftware\Brave-Browser\Application\brave.exe",
+        r"%ProgramFiles(x86)%\BraveSoftware\Brave-Browser\Application\brave.exe",
+        r"%LOCALAPPDATA%\BraveSoftware\Brave-Browser\Application\brave.exe"]),
+    "vivaldi": ("Vivaldi", None, [
+        r"%LOCALAPPDATA%\Vivaldi\Application\vivaldi.exe",
+        r"%ProgramFiles%\Vivaldi\Application\vivaldi.exe"]),
+}
+
+
+def ruta_navegador(clave):
+    for r in NAVEGADORES[clave][2]:
+        exe = Path(os.path.expandvars(r))
+        if "%" not in str(exe) and exe.exists():
+            return exe
+    return None
+
+
+def navegadores_instalados():
+    return [k for k in NAVEGADORES if ruta_navegador(k)]
+
+
+def navegador_elegido():
+    """El que eligió el usuario; si no eligió, Chrome si está instalado."""
+    elegido = cargar_estado().get("navegador")
+    instalados = navegadores_instalados()
+    if elegido in instalados:
+        return elegido
+    return instalados[0] if instalados else (elegido or "chrome")
+
+
 def abrir_navegador(p):
+    elegido = navegador_elegido()
+    orden = [elegido] + [k for k in NAVEGADORES if k != elegido]
     ultimo = None
-    for canal in ("msedge", "chrome"):
+    for clave in orden:
+        nombre, canal, _ = NAVEGADORES[clave]
+        exe = ruta_navegador(clave)
+        if not exe and not canal:
+            continue  # no está instalado
+        opciones = {"channel": canal} if canal else {"executable_path": str(exe)}
         try:
             ctx = p.chromium.launch_persistent_context(
-                str(PERFIL / canal), channel=canal, headless=False,
-                locale="en-US", viewport={"width": 1280, "height": 860})
+                str(PERFIL / clave), headless=False, locale="en-US",
+                viewport={"width": 1280, "height": 860}, **opciones)
             ctx.add_cookies(_cookies_iniciales())
-            log(f"Navegador: {canal}")
+            log(f"Navegador: {nombre}" + ("" if clave == elegido else
+                                          f" (no pude abrir {NAVEGADORES[elegido][0]})"))
             return ctx
         except PWError as e:
             ultimo = e
-            msg = str(e).lower()
-            if "not found" in msg or "doesn't exist" in msg or "no such file" in msg:
-                continue  # ese navegador no está instalado, probar el siguiente
-            raise
-    raise RuntimeError(f"No encontré Edge ni Chrome instalados.\n{ultimo}")
+            log(f"No pude abrir {nombre}: {(str(e).splitlines() or [''])[0][:150]}")
+    raise RuntimeError("No pude abrir ningún navegador (Chrome, Edge, Brave o Vivaldi)."
+                       f"\n{ultimo or ''}")
 
 
 def cerrar_cookies(page):
@@ -687,6 +733,28 @@ def menu():
         else:
             messagebox.showinfo(APP, "Todavía no hay registro.")
 
+    instalados = navegadores_instalados() or ["chrome"]
+    nombres = {NAVEGADORES[k][0]: k for k in instalados}
+    fila = tk.Frame(marco)
+    fila.pack(fill="x", pady=(0, 8))
+    tk.Label(fila, text="Navegador:", font=("Segoe UI", 10)).pack(side="left")
+    var_nav = tk.StringVar(value=NAVEGADORES[navegador_elegido()][0])
+
+    def cambiar_navegador(nombre):
+        clave = nombres[nombre]
+        if clave == cargar_estado().get("navegador"):
+            return
+        guardar_estado(navegador=clave, cuenta=None, sesion_ok=False)
+        log(f"Navegador elegido: {nombre}")
+        messagebox.showinfo(APP, f"Ahora usaré {nombre}.\n\n"
+                                 "Cada navegador guarda su propia sesión: si es la primera vez "
+                                 "con este, pulsa 'Iniciar sesión'.")
+        refrescar()
+
+    opt = tk.OptionMenu(fila, var_nav, *nombres, command=cambiar_navegador)
+    opt.config(font=("Segoe UI", 10), width=16)
+    opt.pack(side="left", padx=6)
+
     boton("Reclamar juegos gratis ahora", lambda: _lanzar("--reclamar"))
     btn_login = boton("Iniciar sesión", lambda: _lanzar("--login"))
     btn_logout = boton("Cerrar sesión", cerrar_sesion)
@@ -718,6 +786,8 @@ def menu():
         refrescar()
         root.after(3000, ciclo)
 
+    if "navegador" not in cargar_estado():
+        guardar_estado(navegador=navegador_elegido())
     ciclo()
     if ES_WIN and not tarea_cache[0] and not cargar_estado().get("pregunto_tarea"):
         guardar_estado(pregunto_tarea=True)
